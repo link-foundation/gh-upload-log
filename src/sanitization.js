@@ -4,9 +4,9 @@ import path from 'node:path';
 import {
   knownSecretsFromEnv,
   knownSecretsFromGitHubConfig,
+  sanitizeFileToFile,
 } from '@link-foundation/sensitive-data-sanitizer';
 import { resolveLogFilePath } from './common.js';
-import { sanitizeFileInSegments } from './sanitization-segments.js';
 import {
   longestRecordBytes,
   summarizeRedactions,
@@ -16,6 +16,17 @@ import {
 // an option that lets a caller disable sanitization. Never read the source again
 // after verification: hashing, compression and upload use this immutable copy.
 const verified = Symbol('verified-upload');
+const MAX_RECORD_BYTES = 1024 * 1024;
+
+export function boundedSanitizerOptions(inputBytes, sanitizerOptions) {
+  return {
+    allowBinary: true,
+    maxRecordBytes: MAX_RECORD_BYTES,
+    oversizedRecords: 'redact',
+    maxTotalBytes: Math.max(1, inputBytes),
+    sanitizerOptions,
+  };
+}
 
 // Exit codes from sysexits.h, so automation can tell a deterministic refusal
 // (identical bytes can never succeed) from a transient local failure.
@@ -84,9 +95,8 @@ function sizeOf(file) {
 export async function sanitizationError(error, inputPath, scannedBytes) {
   let code = safeCode(error);
   if (code === 'ERR_LIMIT') {
-    // Record and total bounds equal the scanned size, so the only byte limit
-    // the file can cross is growth during the scan. Everything else is a
-    // content-dependent detector, findings or registry limit.
+    // Oversized records are redacted. Only input growth can cross the total
+    // byte limit. Other ERR_LIMITs come from detectors, findings or registries.
     code =
       sizeOf(inputPath) === scannedBytes
         ? 'ERR_DETECTOR_LIMIT'
@@ -150,21 +160,19 @@ export async function withSanitizedUpload(options, upload) {
           ...(await knownSecretsFromGitHubConfig()),
         ],
       };
-      // One verified engine pass. A counting callback would make the file API
-      // run the engine again over the callback output (about 3x slower on
-      // mask-heavy logs). A logical record may be as large as the file: it is
-      // held whole in memory, so huge records cost memory, not a refusal.
-      // Segments bound the library's netrc hold (issue 65).
-      const sizes = await sanitizeFileInSegments(inputPath, filePath, {
-        allowBinary: true,
-        maxRecordBytes: Math.max(1, scannedBytes),
-        maxTotalBytes: Math.max(1, scannedBytes),
-        sanitizerOptions,
-      });
+      const streamOptions = boundedSanitizerOptions(
+        scannedBytes,
+        sanitizerOptions
+      );
+      const sizes = await sanitizeFileToFile(
+        inputPath,
+        filePath,
+        streamOptions
+      );
       const counts = await summarizeRedactions(
         inputPath,
         filePath,
-        sanitizerOptions
+        streamOptions
       );
       summary = {
         redactions: counts.redactions,

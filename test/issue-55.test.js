@@ -363,13 +363,11 @@ test('CLI reports credential counts by rule and zero findings', async () => {
   });
 }, 60000);
 
-test('streams a 17 MiB log with a 15 MiB line and checks every output byte', () => {
+test('streams a 17 MiB log and verifies the omitted line and remaining bytes', () => {
   const scenario = fileURLToPath(
     new URL('../experiments/issue-55-streaming.mjs', import.meta.url)
   );
-  // Run under the CLI's runtime (Bun). Under Node, sanitizer 0.20.0+ fails on
-  // a long run of capital letters: link-foundation/sensitive-data-sanitizer#170.
-  // Bun ignores V8 heap flags, so the scenario's reported RSS is bounded here.
+  // Bun ignores V8 heap flags, so check the scenario's reported RSS here.
   const result = spawnSync(process.execPath, [scenario, '--quick'], {
     encoding: 'utf8',
     timeout: 60000,
