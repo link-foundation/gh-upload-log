@@ -1,6 +1,5 @@
 // Finite reproduction of issue #55's real log sizes and 15 MiB records.
-// Run with: bun experiments/issue-55-streaming.mjs (Node fails on long capital
-// runs since sanitizer 0.20.0: link-foundation/sensitive-data-sanitizer#170)
+// Run with: bun experiments/issue-55-streaming.mjs
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +14,8 @@ try {
   for (const sizeMiB of process.argv.includes('--quick') ? [17] : [17, 87]) {
     const filePath = path.join(directory, `${sizeMiB}.log`);
     const descriptor = fs.openSync(filePath, 'w');
-    const line = Buffer.alloc(15 * 1024 * 1024, 'A');
+    const block = Buffer.alloc(64 * 1024, 'A');
+    const lineBytes = 15 * 1024 * 1024;
     const record = Buffer.from(
       `\npassword=${secret}\r\nAccount github.com/konard user@example.org\n`
     );
@@ -24,11 +24,13 @@ try {
     );
     const hash = createHash('sha256');
     try {
-      fs.writeSync(descriptor, line);
-      hash.update(line);
+      for (let offset = 0; offset < lineBytes; offset += block.length) {
+        fs.writeSync(descriptor, block);
+      }
+      hash.update('[REDACTED]');
       fs.writeSync(descriptor, record);
       hash.update(record.toString().replace(secret, '[REDACTED]'));
-      let written = line.length + record.length;
+      let written = lineBytes + record.length;
       while (written < sizeMiB * 1024 * 1024) {
         const chunk = rest.subarray(
           0,
