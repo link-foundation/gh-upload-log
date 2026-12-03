@@ -73,8 +73,9 @@ Each segment then goes through `sanitizeStream`. The output is written in
 order to the private temporary file. Each cut costs about 2 ms
 (`experiments/issue-65-call-overhead.mjs`), and cuts are at least 64 KiB apart.
 
-The scan that chooses cuts reads about 33 MiB/s: 50 MiB in 1.5 s
-(`experiments/issue-65-scan-cost.mjs`).
+The scan that chose cuts read about 33 MiB/s, processing 50 MiB in 1.5 s.
+Issue #69 replaced this pre-scan and segmentation with the sanitizer's native
+bounded record framing.
 
 Files without a trigger line produce no cuts. They still get exactly one
 `sanitizeFileToFile` call, as before. The last segment keeps the original size

@@ -24,10 +24,6 @@ async function withDir(run) {
   }
 }
 
-function sha256(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest();
-}
-
 const base64Line = (i) =>
   Buffer.from(`synthetic payload ${i} `.repeat(4)).toString('base64');
 
@@ -46,26 +42,25 @@ test('dense base64 beyond the 0.12.1 detector limit is uploaded', async () => {
   });
 }, 60000);
 
-test('a record larger than 64 MiB is sanitized instead of refused', async () => {
+test('oversized multiline records are omitted and scanning resumes', async () => {
   await withDir(async (dir) => {
-    const filePath = path.join(dir, 'transcript.jsonl');
-    const descriptor = fs.openSync(filePath, 'w');
-    const block = Buffer.alloc(1024 * 1024, '.');
-    fs.writeSync(descriptor, '{"type":"item","text":"');
-    for (let i = 0; i < 65; i += 1) {
-      fs.writeSync(descriptor, block);
-    }
-    fs.writeSync(descriptor, '"}\n{"type":"done"}\n');
-    fs.closeSync(descriptor);
-    const expected = sha256(filePath);
+    const filePath = path.join(dir, 'transcript.log');
+    const before = 'ordinary before\r\n';
+    const after = 'ordinary after\r\n';
+    const line = `inside multiline ${'.'.repeat(1024)}\r\n`;
+    const body = `${before}value = "first\r\n${line.repeat(1024)}last"\r\n${after}`;
+    fs.writeFileSync(filePath, body);
     const result = await withSanitizedUpload({ filePath }, (safe) => {
-      assert.deepEqual(sha256(safe.filePath), expected);
+      assert.equal(
+        fs.readFileSync(safe.filePath, 'utf8'),
+        `${before}[REDACTED]\r\n${after}`
+      );
       return {};
     });
-    assert.ok(result.sanitization.inputBytes > 65 * 1024 * 1024);
+    assert.equal(result.sanitization.inputBytes, Buffer.byteLength(body));
     assert.equal(result.sanitization.redactions, 0);
   });
-}, 180000);
+});
 
 test('ERR_LIMIT on an unchanged file is a non-retryable detector limit', async () => {
   await withDir(async (dir) => {
@@ -170,7 +165,9 @@ test('counts match a whole-text scan while rescanning only changed lines', async
     fs.writeFileSync(input, text);
     const whole = await createSanitizer(options).sanitize(text);
     fs.writeFileSync(output, whole.text);
-    const counted = await summarizeRedactions(input, output, options);
+    const counted = await summarizeRedactions(input, output, {
+      sanitizerOptions: options,
+    });
     const rules = Object.create(null);
     for (const finding of whole.findings) {
       if (finding.category === 'credential' && !finding.kept) {
@@ -196,7 +193,9 @@ test('already-masked logs are not scanned a second time for counts', async () =>
       return {};
     });
     assert.equal(result.sanitization.redactions, 0);
-    const counted = await summarizeRedactions(filePath, filePath, options);
+    const counted = await summarizeRedactions(filePath, filePath, {
+      sanitizerOptions: options,
+    });
     assert.equal(counted.regions, 0);
   });
 }, 60000);

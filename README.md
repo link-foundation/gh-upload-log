@@ -25,9 +25,11 @@ Large text repository uploads verify the input and plan its parts without
 writing a sanitized copy. During publication, a second sanitizer pass reproduces
 the verified bytes and compares each part with its planned SHA-256 before
 staging it. Gists, binary inputs, and small single-file repository uploads use a
-private temporary copy. The sanitizer can still hold an entire logical record
-in memory, such as one long JSON line or a multiline credential.
-Redaction counts rescan only input lines that changed during verification.
+private temporary copy. The sanitizer keeps up to 1 MiB per logical record,
+including its line ending. A larger record, such as a minified JSON line or a
+multiline credential, is replaced with a verified redaction marker. Scanning
+then resumes at the next logical record. Credential-span counts come from
+rescanning changed input lines and skip physical lines above the record limit.
 Keep credential configuration readable and valid; a malformed `hosts.yml` blocks
 publication with `ERR_AUTH`.
 
@@ -71,7 +73,8 @@ The npm package is `gh-upload-file` (npm refuses `gh-upload` as too similar to `
 - Git (installed and configured)
 - GitHub CLI (`gh`) installed and authenticated
 
-Node.js library consumers need Node >=22.13.0, as required by the sanitizer.
+The sanitizer supports Node.js 22.22.2 or newer in the 22.x line, 24.15.0 or
+newer in the 24.x line, and Node.js 26 or newer.
 
 To authenticate with GitHub CLI:
 

@@ -11,7 +11,7 @@ const READ_BYTES = 64 * 1024;
 const RESYNC_LINES = 4096;
 const CONTEXT_LINES = 16;
 const CONTEXT_BYTES = 4096;
-const COUNT_WINDOW_BYTES = 8 * 1024 * 1024;
+const COUNT_WINDOW_BYTES = 1024 * 1024;
 
 /** Stream `{hash, start, end}` for every `\n`-terminated (or final) line. */
 async function* lineBatches(source) {
@@ -136,7 +136,9 @@ function* countWindows(fd, start, end) {
     yield [start, next];
     start = next;
   }
-  yield [start, end];
+  if (start < end) {
+    yield [start, end];
+  }
 }
 
 async function countRange(engine, fd, contextStart, start, end, summary) {
@@ -147,7 +149,17 @@ async function countRange(engine, fd, contextStart, start, end, summary) {
         ? decoder().decode(readRange(fd, contextStart, start))
         : '';
     const changed = decoder().decode(readRange(fd, from, to));
-    const result = await engine.sanitize(context + changed);
+    let result;
+    try {
+      result = await engine.sanitize(context + changed);
+    } catch (error) {
+      // These windows are only for reporting and may contain bytes omitted by
+      // the verified pass. A detector limit here cannot invalidate that pass.
+      if (error.code === 'ERR_LIMIT') {
+        continue;
+      }
+      throw error;
+    }
     const spans = [];
     for (const finding of result.findings) {
       if (
@@ -176,9 +188,13 @@ async function countRange(engine, fd, contextStart, start, end, summary) {
  * Unchanged lines cannot hold a redaction, so a log with no new credentials
  * (for example one that is already masked) is never scanned twice.
  */
-export async function summarizeRedactions(inputPath, outputPath, options) {
+export async function summarizeRedactions(
+  inputPath,
+  outputPath,
+  { maxRecordBytes = Infinity, sanitizerOptions }
+) {
   const summary = { redactions: 0, rules: Object.create(null), regions: 0 };
-  const engine = createSanitizer(options);
+  const engine = createSanitizer(sanitizerOptions);
   const input = lineQueue(inputPath);
   const output = lineQueue(outputPath);
   const context = [];
@@ -215,13 +231,37 @@ export async function summarizeRedactions(inputPath, outputPath, options) {
       const { changedLines, replacementLines } = output.length
         ? resync(input, output)
         : { changedLines: input.length, replacementLines: 0 };
-      const start = input.at(0).start;
-      const end = input.at(changedLines - 1).end;
+      let start = input.at(0).start;
       const contextStart =
         context.find((lineStart) => start - lineStart <= CONTEXT_BYTES) ??
         start;
       summary.regions += 1;
-      await countRange(engine, fd, contextStart, start, end, summary);
+      let precedingContext = contextStart;
+      for (let i = 0; i < changedLines; i += 1) {
+        const line = input.at(i);
+        if (line.end - line.start > maxRecordBytes) {
+          // The verified stream omitted this physical line with its logical
+          // record. It contains no individually verified redaction spans.
+          await countRange(
+            engine,
+            fd,
+            precedingContext,
+            start,
+            line.start,
+            summary
+          );
+          start = line.end;
+          precedingContext = start;
+        }
+      }
+      await countRange(
+        engine,
+        fd,
+        precedingContext,
+        start,
+        input.at(changedLines - 1).end,
+        summary
+      );
       context.length = 0;
       input.shift(changedLines);
       output.shift(replacementLines);

@@ -13,6 +13,7 @@ import {
 } from './common.js';
 import { detectFileType } from './file-upload.js';
 import {
+  boundedSanitizerOptions,
   hasSanitizedUpload,
   sanitizationError,
   uploadSourcePath,
@@ -55,7 +56,7 @@ function sameFile(left, right) {
   );
 }
 
-async function* verifiedBytes(source, snapshot, sanitizerOptions) {
+async function* verifiedBytes(source, snapshot, streamOptions) {
   const input = await fs.promises.open(
     source,
     fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
@@ -64,18 +65,12 @@ async function* verifiedBytes(source, snapshot, sanitizerOptions) {
     if (!sameFile(await input.stat({ bigint: true }), snapshot)) {
       throw inputChanged();
     }
-    const bytes = Math.max(1, Number(snapshot.size));
     const contents = input.createReadStream({
       highWaterMark: READ_BYTES,
       autoClose: false,
     });
-    if (sanitizerOptions) {
-      for await (const text of sanitizeStream(contents, {
-        allowBinary: true,
-        maxRecordBytes: bytes,
-        maxTotalBytes: bytes,
-        sanitizerOptions,
-      })) {
+    if (streamOptions) {
+      for await (const text of sanitizeStream(contents, streamOptions)) {
         yield encodeLogText(text);
       }
     } else {
@@ -160,13 +155,10 @@ export async function planTextUpload(options) {
   const hash = createHash('sha256');
   const parts = [];
   let outputBytes = 0;
-  let sanitizerOptions;
+  let streamOptions;
   let counts;
   function scan() {
-    return splitText(
-      verifiedBytes(inputPath, snapshot, sanitizerOptions),
-      limit
-    );
+    return splitText(verifiedBytes(inputPath, snapshot, streamOptions), limit);
   }
   function addPart(bytes) {
     parts.push(describePart(bytes));
@@ -187,17 +179,17 @@ export async function planTextUpload(options) {
         addPart(bytes);
       }
     } else {
-      sanitizerOptions = {
+      streamOptions = boundedSanitizerOptions(inputBytes, {
         credentialsOnly: true,
         knownSecrets: [
           ...knownSecretsFromEnv(),
           ...(await knownSecretsFromGitHubConfig()),
         ],
-      };
+      });
       counts = await summarizeRedactions(
         inputPath,
         recordParts(),
-        sanitizerOptions
+        streamOptions
       );
     }
     if (!sameFile(fs.statSync(inputPath, { bigint: true }), snapshot)) {
