@@ -1,5 +1,11 @@
 # gh-upload-log
 
+## 0.13.5
+
+### Patch Changes
+
+- 1a3b8a0: Bound sanitizer memory in streaming and temporary-file uploads. Replace logical records larger than 1 MiB with a verified redaction marker and continue scanning the log.
+
 ## 0.13.4
 
 ### Patch Changes
